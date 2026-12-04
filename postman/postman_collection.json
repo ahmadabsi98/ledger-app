@@ -1,0 +1,361 @@
+{
+  "info": {
+    "name": "Transaction Ledger API",
+    "description": "Run the folders from top to bottom, or run the whole collection with the Collection Runner. Later folders use values saved by earlier ones (the login token, the transaction id and the reversal id).\n\n1. Accounts: register and sign in. Saves {{token}}.\n2. Create transactions: saves {{transactionId}}.\n3. Read transactions\n4. Reversals: saves {{reversalId}}.\n5. Security: a second user and bad tokens. Saves {{otherToken}}.\n6. Delete: cleans up what the run created.\n\nEvery response is checked by a collection-level test: it must use the ApiResult envelope (success, message, timestamp), and success must be true for 2xx and false for 4xx/5xx.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "event": [{ "listen": "test", "script": { "exec": [
+    "const body = pm.response.json();",
+    "pm.test('Response uses the ApiResult envelope', () => {",
+    "  pm.expect(body.success, 'success').to.be.a('boolean');",
+    "  pm.expect(body.message, 'message').to.be.a('string');",
+    "  pm.expect(body.timestamp, 'timestamp').to.be.a('string');",
+    "});",
+    "pm.test('success matches the status code', () => pm.expect(body.success).to.eql(pm.response.code < 400));"
+  ] } }],
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "username", "value": "ahmad" },
+    { "key": "password", "value": "1234512345" },
+    { "key": "otherUsername", "value": "yousef" },
+    { "key": "token", "value": "" },
+    { "key": "otherToken", "value": "" },
+    { "key": "transactionId", "value": "" },
+    { "key": "transactionAmount", "value": "" },
+    { "key": "reversalId", "value": "" },
+    { "key": "idempotencyKey", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Accounts",
+      "description": "Registers the main user and signs in. The login request saves the token that every later request sends.",
+      "item": [
+        {
+          "name": "Register user",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/users",
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('201 or 409 (already registered)', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));"
+          ] } }]
+        },
+        {
+          "name": "Login (saves token)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/auth/login",
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "const body = pm.response.json();",
+            "pm.test('Bearer token returned', () => pm.expect(body.data.tokenType).to.eql('Bearer'));",
+            "pm.collectionVariables.set('token', body.data.accessToken);"
+          ] } }]
+        },
+        {
+          "name": "Login with wrong password",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/auth/login",
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"wrong-password\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+            "pm.test('Same message as an unknown user', () => pm.expect(pm.response.json().message).to.eql('Invalid username or password'));"
+          ] } }]
+        }
+      ]
+    },
+    {
+      "name": "2. Create transactions",
+      "description": "Records transactions. The first request saves the transaction id used by the later folders. The second sends the same Idempotency-Key again and must get the same transaction back instead of a duplicate.",
+      "item": [
+        {
+          "name": "Create (with Idempotency-Key, saves transactionId)",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": [
+              "pm.collectionVariables.set('idempotencyKey', pm.variables.replaceIn('{{$guid}}'));"
+            ] } },
+            { "listen": "test", "script": { "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));",
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set('transactionId', body.data.id);",
+              "pm.collectionVariables.set('transactionAmount', body.data.amount);"
+            ] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": { "mode": "raw", "raw": "{\n  \"amount\": 1.00,\n  \"currency\": \"SAR\",\n  \"description\": \"Free 1 riyal\",\n  \"counterpartyIban\": \"SA03 8000 0000 6080 1016 7519\"\n}" }
+          }
+        },
+        {
+          "name": "Retry with the same Idempotency-Key (no duplicate)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": { "mode": "raw", "raw": "{\n  \"amount\": 1.00,\n  \"currency\": \"SAR\",\n  \"description\": \"Free 1 riyal\",\n  \"counterpartyIban\": \"SA03 8000 0000 6080 1016 7519\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK replay', () => pm.response.to.have.status(200));",
+            "pm.test('Same transaction id', () => pm.expect(pm.response.json().data.id).to.eql(pm.collectionVariables.get('transactionId')));"
+          ] } }]
+        },
+        {
+          "name": "Create (no Idempotency-Key)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": { "mode": "raw", "raw": "{\n  \"amount\": 40,\n  \"currency\": \"JOD\",\n  \"description\": \"Ahmad Loan\",\n  \"counterpartyIban\": \"JO94CBJO0010000000000131000302\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('201 Created', () => pm.response.to.have.status(201));"
+          ] } }]
+        },
+        {
+          "name": "Invalid transaction (rejected)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": { "mode": "raw", "raw": "{\n  \"amount\": -10,\n  \"currency\": \"EUR\",\n  \"description\": \"bad\",\n  \"counterpartyIban\": \"JO00123\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+            "pm.test('Names the bad amount', () => pm.expect(pm.response.json().errors).to.have.property('amount'));",
+            "pm.test('Also names the bad IBAN in the same response', () => pm.expect(pm.response.json().errors).to.have.property('counterpartyIban'));"
+          ] } }]
+        }
+      ]
+    },
+    {
+      "name": "3. Read transactions",
+      "description": "Lists the user's transactions, filters them by date and fetches one by id.",
+      "item": [
+        {
+          "name": "List my transactions",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/transactions?page=0&size=20", "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "transactions"],
+              "query": [{ "key": "page", "value": "0" }, { "key": "size", "value": "20" }] }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));"
+          ] } }]
+        },
+        {
+          "name": "List by date range",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/transactions?from=2024-01-01T00:00:00Z&to=2030-01-01T00:00:00Z",
+              "host": ["{{baseUrl}}"], "path": ["api", "v1", "transactions"],
+              "query": [{ "key": "from", "value": "2024-01-01T00:00:00Z" }, { "key": "to", "value": "2030-01-01T00:00:00Z" }] }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));"
+          ] } }]
+        },
+        {
+          "name": "Get transaction by id",
+          "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));"
+          ] } }]
+        }
+      ]
+    },
+    {
+      "name": "4. Reversals",
+      "description": "Reverses the transaction from folder 2, then checks the rules: one reversal per transaction, and a reversal can't itself be reversed.",
+      "item": [
+        {
+          "name": "Reverse my transaction (saves reversalId)",
+          "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}/reversal" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('201 Created', () => pm.response.to.have.status(201));",
+            "const body = pm.response.json();",
+            "pm.test('Linked to the original', () => pm.expect(body.data.reversalOf).to.eql(pm.collectionVariables.get('transactionId')));",
+            "pm.test('Same amount as the original', () => pm.expect(body.data.amount).to.eql(Number(pm.collectionVariables.get('transactionAmount'))));",
+            "pm.collectionVariables.set('reversalId', body.data.id);"
+          ] } }]
+        },
+        {
+          "name": "Original now points at its reversal",
+          "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "pm.test('reversedBy is set', () => pm.expect(pm.response.json().data.reversedBy).to.eql(pm.collectionVariables.get('reversalId')));"
+          ] } }]
+        },
+        {
+          "name": "Reverse again (already reversed)",
+          "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}/reversal" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('409 Conflict', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Reverse the reversal (not allowed)",
+          "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/transactions/{{reversalId}}/reversal" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('409 Conflict', () => pm.response.to.have.status(409));"
+          ] } }]
+        }
+      ]
+    },
+    {
+      "name": "5. Security",
+      "description": "A second user signs in and tries to read, reverse and delete the first user's transaction. Each attempt must get 404, the same answer as for an id that doesn't exist. Then requests with no token and a fake token must get 401.",
+      "item": [
+        {
+          "name": "Register second user",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/users",
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{otherUsername}}\",\n  \"password\": \"{{password}}\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('201 or 409 (already registered)', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));"
+          ] } }]
+        },
+        {
+          "name": "Login second user (saves otherToken)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/v1/auth/login",
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{otherUsername}}\",\n  \"password\": \"{{password}}\"\n}" }
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "pm.collectionVariables.set('otherToken', pm.response.json().data.accessToken);"
+          ] } }]
+        },
+        {
+          "name": "Second user cannot read the transaction",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{otherToken}}", "type": "string" }] },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}"
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('404 Not Found', () => pm.response.to.have.status(404));"
+          ] } }]
+        },
+        {
+          "name": "Second user cannot reverse the transaction",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{otherToken}}", "type": "string" }] },
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}/reversal"
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('404 Not Found', () => pm.response.to.have.status(404));"
+          ] } }]
+        },
+        {
+          "name": "Second user cannot delete the transaction",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{otherToken}}", "type": "string" }] },
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}"
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('404 Not Found', () => pm.response.to.have.status(404));"
+          ] } }]
+        },
+        {
+          "name": "Second user's list doesn't include it",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{otherToken}}", "type": "string" }] },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/transactions"
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "const ids = pm.response.json().data.content.map(t => t.id);",
+            "pm.test('First user\\'s transaction not listed', () => pm.expect(ids).to.not.include(pm.collectionVariables.get('transactionId')));"
+          ] } }]
+        },
+        {
+          "name": "No token",
+          "request": { "auth": { "type": "noauth" }, "method": "GET", "url": "{{baseUrl}}/api/v1/transactions" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));"
+          ] } }]
+        },
+        {
+          "name": "Fake token",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "not-a-real-token", "type": "string" }] },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/transactions"
+          },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));"
+          ] } }]
+        }
+      ]
+    },
+    {
+      "name": "6. Delete",
+      "description": "A transaction with a reversal can't be deleted until its reversal is deleted. Deletes the reversal, then the original, then checks that a repeat delete gets 404.",
+      "item": [
+        {
+          "name": "Delete a reversed transaction (blocked)",
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('409 Conflict', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Delete the reversal",
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/api/v1/transactions/{{reversalId}}" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));"
+          ] } }]
+        },
+        {
+          "name": "Delete the original",
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));"
+          ] } }]
+        },
+        {
+          "name": "Delete again (already gone)",
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/api/v1/transactions/{{transactionId}}" },
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('404 Not Found', () => pm.response.to.have.status(404));"
+          ] } }]
+        }
+      ]
+    }
+  ]
+}
